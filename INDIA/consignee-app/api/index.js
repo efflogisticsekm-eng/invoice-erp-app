@@ -2072,6 +2072,13 @@ app.post('/api/explorer/unloading-multi', express.json({ limit: '1mb' }), async 
           const nvb = { ...nv, box_type: bt };
           const vNewB = mine.find(r => keyOf(r) === keyOf(nvb));
           if (vNewB) {
+            // upsert (Edit-ൽ നിന്ന് മറ്റ് box types): നിലവിലുള്ള rate പുതിയതാക്കുക
+            if (b.upsert === true && Number(vNewB.rate) !== nv.rate) {
+              const { error } = await supabase.from('unloading_master').update({ rate: nv.rate, updated_at: nv.updated_at }).eq('id', vNewB.id);
+              if (error) throw new Error(`${consignor} (${bt}): ${error.message}`);
+              results.push({ consignor, box_type: bt, action: 'updated' });
+              continue;
+            }
             results.push({ consignor, box_type: bt, action: Number(vNewB.rate) === nv.rate ? 'unchanged' : 'exists', rate: vNewB.rate });
             continue;
           }
