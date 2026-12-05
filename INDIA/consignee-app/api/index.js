@@ -2021,6 +2021,13 @@ app.post('/api/explorer/unloading-multi', express.json({ limit: '1mb' }), async 
   const clean = (v) => String(v ?? '').trim().replace(/\s+/g, ' ');
   const nv = { consignee: clean(b.consignee), rate_logic: clean(b.rate_logic), box_type: clean(b.box_type), rate: Number(b.rate), updated_at: new Date().toISOString() };
   const orig = mode === 'edit' ? { consignee: clean(b.original?.consignee), rate_logic: clean(b.original?.rate_logic), box_type: clean(b.original?.box_type) } : nv;
+  // EFF 05-12-2026 (MD): add mode-ൽ ഒന്നിലധികം box types — ഒരേ rate, consignor × box type ഓരോ row
+  const boxTypes = [];
+  ((mode === 'add' && Array.isArray(b.box_types) && b.box_types.length) ? b.box_types : [b.box_type]).forEach(t => {
+    const v = clean(t);
+    if (v && !boxTypes.some(x => _umNorm(x) === _umNorm(v))) boxTypes.push(v);
+  });
+  if (!nv.box_type && boxTypes.length) nv.box_type = boxTypes[0];
   const targets = [];
   const seenT = new Set();
   (Array.isArray(b.consignors) ? b.consignors : []).forEach(c => { const cc = clean(c); if (cc && !seenT.has(_umNorm(cc))) { seenT.add(_umNorm(cc)); targets.push(cc); } });
@@ -2029,11 +2036,11 @@ app.post('/api/explorer/unloading-multi', express.json({ limit: '1mb' }), async 
   if (!targets.length) missing.push('Consignor');
   if (!nv.consignee) missing.push('Consignee');
   if (!nv.rate_logic) missing.push('Rate Logic');
-  if (!nv.box_type) missing.push('Box Type');
+  if (!boxTypes.length) missing.push('Box Type');
   if (b.rate === '' || b.rate == null || isNaN(nv.rate) || nv.rate < 0) missing.push('Rate');
   if (mode === 'edit' && (!orig.consignee || !orig.rate_logic || !orig.box_type)) missing.push('original entry');
   if (missing.length) return res.status(400).json({ error: `Cannot save — please enter ${missing.join(', ')}.` });
-  if (targets.length > 200) return res.status(400).json({ error: 'Too many consignors in one save (max 200).' });
+  if (targets.length * boxTypes.length > 400) return res.status(400).json({ error: 'Too many rows in one save (max 400).' });
 
   const keyOf = (r) => [r.consignee, r.rate_logic, r.box_type].map(_umNorm).join('|');
   const origKey = keyOf(orig), newKey = keyOf(nv);
@@ -2061,13 +2068,17 @@ app.post('/api/explorer/unloading-multi', express.json({ limit: '1mb' }), async 
       const vOld = mode === 'edit' ? (b.primary_id && ck === _umNorm(targets[0]) ? mine.find(r => r.id === b.primary_id) : null) || mine.find(r => keyOf(r) === origKey) : null;
       const vNew = mine.find(r => keyOf(r) === newKey);
       if (mode === 'add') {
-        if (vNew) {
-          results.push({ consignor, action: Number(vNew.rate) === nv.rate ? 'unchanged' : 'exists', rate: vNew.rate });
-          continue;
+        for (const bt of boxTypes) {
+          const nvb = { ...nv, box_type: bt };
+          const vNewB = mine.find(r => keyOf(r) === keyOf(nvb));
+          if (vNewB) {
+            results.push({ consignor, box_type: bt, action: Number(vNewB.rate) === nv.rate ? 'unchanged' : 'exists', rate: vNewB.rate });
+            continue;
+          }
+          const { error } = await supabase.from('unloading_master').insert({ consignor, ...nvb });
+          if (error) throw new Error(`${consignor} (${bt}): ${error.message}`);
+          results.push({ consignor, box_type: bt, action: 'added' });
         }
-        const { error } = await supabase.from('unloading_master').insert({ consignor, ...nv });
-        if (error) throw new Error(`${consignor}: ${error.message}`);
-        results.push({ consignor, action: 'added' });
         continue;
       }
       // edit
