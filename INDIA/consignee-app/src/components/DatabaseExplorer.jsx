@@ -41,6 +41,7 @@ export default function DatabaseExplorer() {
   const [ulMultiSel, setUlMultiSel] = useState({});      // normalised consignor -> false when unticked (default ticked)
   const [ulExtra, setUlExtra] = useState([]);            // Add: consignors picked by hand (not yet having this consignee)
   const [ulExtraInput, setUlExtraInput] = useState('');
+  const [ulBoxSel, setUlBoxSel] = useState([]);          // Add: box types ticked — ഒരേ rate-ൽ പല box types ഒരുമിച്ച് (EFF 05-12-2026 MD)
 
   // Bulk Upload state (Excel/CSV file based — Unloading Master & mapping tables)
   const [showBulkUpload, setShowBulkUpload] = useState(false);
@@ -83,7 +84,7 @@ export default function DatabaseExplorer() {
     } catch (e) { console.error('ul-groups', e); }
   };
 
-  const resetUlMulti = () => { setUlMultiSel({}); setUlExtra([]); setUlExtraInput(''); };
+  const resetUlMulti = () => { setUlMultiSel({}); setUlExtra([]); setUlExtraInput(''); setUlBoxSel([]); };
 
   const allUlConsignors = React.useMemo(() => {
     if (activeTable !== 'unloading_master') return [];
@@ -187,13 +188,14 @@ export default function DatabaseExplorer() {
     if (n('updated')) parts.push(`${n('updated')} updated`);
     if (n('unchanged')) parts.push(`${n('unchanged')} already same`);
     if (n('exists')) parts.push(`${n('exists')} skipped (rate already exists — edit separately)`);
-    return `Saved for ${results.length} consignor(s): ${parts.join(', ')}.`;
+    return `Saved ${results.length} entr${results.length === 1 ? 'y' : 'ies'}: ${parts.join(', ')}.`;
   };
 
-  const saveUlMulti = async (mode, form, consignors) => {
+  const saveUlMulti = async (mode, form, consignors, boxTypes = null) => {
     const baseUrl = import.meta.env.PROD ? '' : 'http://localhost:3001';
     const c = cleanUnloading(form);
     const body = { mode, consignors, consignee: c.consignee, rate_logic: c.rate_logic, box_type: c.box_type, rate: c.rate };
+    if (mode === 'add' && boxTypes && boxTypes.length) body.box_types = boxTypes;
     if (mode === 'edit') { body.primary_id = editingRow.id; body.original = { consignee: editingRow.consignee, rate_logic: editingRow.rate_logic, box_type: editingRow.box_type }; }
     const r = await axios.post(`${baseUrl}/api/explorer/unloading-multi`, body);
     return r.data.results || [];
@@ -217,6 +219,43 @@ export default function DatabaseExplorer() {
           {[...extra, ...rest].map(bt => <option key={'o' + bt} value={bt}>{bt}</option>)}
         </optgroup>
       </>
+    );
+  };
+
+  // Add popup: Box Type multi-tick — tick ചെയ്ത എല്ലാ box types-നും ഒരേ rate-ൽ ഓരോ row (EFF 05-12-2026 MD)
+  const ulBoxToggle = (bt) => {
+    setFormWarning(null);
+    const has = ulBoxSel.some(x => normKey(x) === normKey(bt));
+    const next = has ? ulBoxSel.filter(x => normKey(x) !== normKey(bt)) : [...ulBoxSel, bt];
+    setUlBoxSel(next);
+    setCreateForm({ ...createForm, box_type: next[0] || '' });
+  };
+
+  const renderBoxTypeMultiPanel = (form) => {
+    let cons = [form.consignor];
+    try { cons = cons.concat(ulOtherItems(form, 'add').filter(ulIsTicked).map(it => it.consignor)); } catch { /* ignore */ }
+    const dash = [...new Set(cons.flatMap(c => dashBox[normKey(c)] || []))].sort((a, b) => a.localeCompare(b));
+    const dashN = new Set(dash.map(normKey));
+    const rest = boxTypeOptions.filter(bt => !dashN.has(normKey(bt)));
+    const label = cons.filter(Boolean).length > 1 ? `Dashboard (${cons.filter(Boolean).length} consignors)` : `Dashboard (${form.consignor || '—'})`;
+    const isSel = (bt) => ulBoxSel.some(x => normKey(x) === normKey(bt));
+    const row = (bt, p) => (
+      <label key={p + bt} className={`flex items-center gap-2 px-3 py-1.5 text-xs cursor-pointer hover:bg-slate-900 ${isSel(bt) ? 'bg-slate-900/60' : ''}`}>
+        <input type="checkbox" checked={isSel(bt)} onChange={() => ulBoxToggle(bt)} className="accent-emerald-500" />
+        <span className={isSel(bt) ? 'text-white font-semibold' : 'text-slate-300'}>{bt}</span>
+      </label>
+    );
+    return (
+      <div className="border border-slate-800 rounded-xl bg-slate-950 max-h-44 overflow-y-auto">
+        <div className="sticky top-0 bg-slate-950 px-3 py-1.5 text-[10px] border-b border-slate-800 flex items-center justify-between gap-2">
+          <span className="text-slate-400 truncate">{ulBoxSel.length ? <span className="text-emerald-400 font-bold">{ulBoxSel.join(', ')}</span> : 'ഒരേ rate ഉള്ള എല്ലാ box types-ഉം tick ചെയ്യാം'}</span>
+          <span className="text-primary font-bold whitespace-nowrap">({ulBoxSel.length} selected)</span>
+        </div>
+        {dash.length > 0 && <div className="px-3 pt-1.5 pb-0.5 text-[9px] uppercase font-bold text-amber-300 tracking-wider">{label}</div>}
+        {dash.map(bt => row(bt, 'd'))}
+        <div className="px-3 pt-1.5 pb-0.5 text-[9px] uppercase font-bold text-slate-500 tracking-wider">{dash.length > 0 ? 'മറ്റുള്ളവ' : (normKey(form.consignor) ? 'Dashboard-ൽ ഈ consignor-ന് box type ഇല്ല' : 'Box Types')}</div>
+        {rest.map(bt => row(bt, 'o'))}
+      </div>
     );
   };
 
@@ -374,17 +413,26 @@ export default function DatabaseExplorer() {
     if (activeTable === 'unloading_master') {
       const missing = unloadingMissingFields(createForm);
       if (missing) { setFormWarning({ text: missing }); return; }
-      const dup = findUnloadingDuplicate(createForm);
-      if (dup) {
-        setFormWarning({ text: `This Consignor → Consignee → Rate Logic → Box Type already exists (Rate ₹${dup.rate}). A new entry is not allowed — please edit the existing one. (ഇത് നിലവിലുണ്ട് — പുതിയത് ഉണ്ടാക്കാതെ Edit ചെയ്യുക)`, duplicateRow: dup });
+      // tick ചെയ്ത box types (ഒന്നുമില്ലെങ്കിൽ single box_type)
+      const boxList = [];
+      (ulBoxSel.length ? ulBoxSel : [createForm.box_type]).forEach(bt => {
+        const v = String(bt ?? '').trim().replace(/\s+/g, ' ');
+        if (v && !boxList.some(x => normKey(x) === normKey(v))) boxList.push(v);
+      });
+      const dups = boxList.map(bt => findUnloadingDuplicate({ ...createForm, box_type: bt })).filter(Boolean);
+      if (dups.length === boxList.length) {
+        const dup = dups[0];
+        setFormWarning({ text: boxList.length > 1
+          ? `തിരഞ്ഞെടുത്ത എല്ലാ Box Types-ഉം നിലവിലുണ്ട് (${dups.map(d => `${d.box_type} ₹${d.rate}`).join(', ')}) — പുതിയത് ഉണ്ടാക്കാതെ Edit ചെയ്യുക.`
+          : `This Consignor → Consignee → Rate Logic → Box Type already exists (Rate ₹${dup.rate}). A new entry is not allowed — please edit the existing one. (ഇത് നിലവിലുണ്ട് — പുതിയത് ഉണ്ടാക്കാതെ Edit ചെയ്യുക)`, duplicateRow: dup });
         return;
       }
       payloadForm = cleanUnloading(createForm);
       const multi = ulMultiTargets(createForm, 'add');
-      if (multi) {
+      if (multi || boxList.length > 1) {
         setLoading(true); setError(null); setMessage(null); setFormWarning(null);
         try {
-          const results = await saveUlMulti('add', createForm, multi);
+          const results = await saveUlMulti('add', createForm, multi || [createForm.consignor], boxList);
           setMessage(ulResultText(results));
           setCreatingNew(false);
           setCreateForm({});
@@ -1625,10 +1673,8 @@ export default function DatabaseExplorer() {
                       </select>
                     </div>
                     <div>
-                      <label className="block text-[10px] uppercase font-bold text-slate-500 tracking-wider mb-1">Box Type</label>
-                      <select value={createForm.box_type || ''} onChange={e => { setFormWarning(null); setCreateForm({...createForm, box_type: e.target.value}); }} className="w-full bg-slate-950 text-white border border-slate-800 rounded-xl px-3 py-2 text-xs focus:border-primary outline-none">
-                        {renderBoxTypeOptions(createForm, 'add')}
-                      </select>
+                      <label className="block text-[10px] uppercase font-bold text-slate-500 tracking-wider mb-1">Box Type <span className="text-primary normal-case">— ഒന്നിലധികം tick ചെയ്യാം</span></label>
+                      {renderBoxTypeMultiPanel(createForm)}
                     </div>
                   </div>
                   <div>
