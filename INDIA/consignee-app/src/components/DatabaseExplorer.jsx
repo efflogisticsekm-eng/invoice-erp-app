@@ -223,28 +223,65 @@ export default function DatabaseExplorer() {
   };
 
   // Add popup: Box Type multi-tick — tick ചെയ്ത എല്ലാ box types-നും ഒരേ rate-ൽ ഓരോ row (EFF 05-12-2026 MD)
-  const ulBoxToggle = (bt) => {
+  const ulBoxToggle = (bt, mode = 'add') => {
     setFormWarning(null);
     const has = ulBoxSel.some(x => normKey(x) === normKey(bt));
     const next = has ? ulBoxSel.filter(x => normKey(x) !== normKey(bt)) : [...ulBoxSel, bt];
     setUlBoxSel(next);
-    setCreateForm({ ...createForm, box_type: next[0] || '' });
+    if (mode === 'edit') {
+      // Edit: row-ന്റെ സ്വന്തം box type tick-ൽ ഉണ്ടെങ്കിൽ അത് തന്നെ; ഇല്ലെങ്കിൽ ആദ്യം tick ചെയ്തത്
+      const orig = editingRow?.box_type;
+      const keepOrig = orig && next.some(x => normKey(x) === normKey(orig));
+      setEditForm({ ...editForm, box_type: keepOrig ? orig : (next[0] || '') });
+    } else {
+      setCreateForm({ ...createForm, box_type: next[0] || '' });
+    }
   };
 
-  const renderBoxTypeMultiPanel = (form) => {
+  // ഇതേ Consignor + Consignee + Rate Logic-ൽ ഈ box type-ന് നിലവിലുള്ള row (Edit ചെയ്യുന്ന row ഒഴികെ)
+  const ulExistingFor = (form, bt) => rows.find(r =>
+    (!editingRow || r.id !== editingRow.id) &&
+    normKey(r.consignor) === normKey(form.consignor) && normKey(r.consignee) === normKey(form.consignee) &&
+    normKey(r.rate_logic) === normKey(form.rate_logic) && normKey(r.box_type) === normKey(bt)) || null;
+
+  // Edit-ൽ ആ row-ന്റെ box type ഒഴികെ tick ചെയ്ത മറ്റ് box types (ഇവയ്ക്കും ഇതേ rate)
+  const ulExtraBoxes = (form) => {
+    const prim = normKey(form.box_type);
+    const out = [];
+    ulBoxSel.forEach(bt => { const v = String(bt ?? '').trim().replace(/\s+/g, ' '); if (v && normKey(v) !== prim && !out.some(x => normKey(x) === normKey(v))) out.push(v); });
+    return out;
+  };
+
+  const saveUlExtraBoxes = async (form, consignors, boxes) => {
+    const baseUrl = import.meta.env.PROD ? '' : 'http://localhost:3001';
+    const c = cleanUnloading(form);
+    const r = await axios.post(`${baseUrl}/api/explorer/unloading-multi`, { mode: 'add', upsert: true, consignors, consignee: c.consignee, rate_logic: c.rate_logic, box_type: boxes[0], box_types: boxes, rate: c.rate });
+    return r.data.results || [];
+  };
+
+  const renderBoxTypeMultiPanel = (form, mode = 'add') => {
     let cons = [form.consignor];
-    try { cons = cons.concat(ulOtherItems(form, 'add').filter(ulIsTicked).map(it => it.consignor)); } catch { /* ignore */ }
+    try { cons = cons.concat(ulOtherItems(form, mode).filter(ulIsTicked).map(it => it.consignor)); } catch { /* ignore */ }
     const dash = [...new Set(cons.flatMap(c => dashBox[normKey(c)] || []))].sort((a, b) => a.localeCompare(b));
     const dashN = new Set(dash.map(normKey));
-    const rest = boxTypeOptions.filter(bt => !dashN.has(normKey(bt)));
+    const restAll = boxTypeOptions.filter(bt => !dashN.has(normKey(bt)));
+    // Edit ചെയ്യുന്ന row-ന്റെ box type list-ൽ ഇല്ലെങ്കിൽ ചേർക്കുക
+    const own = mode === 'edit' ? String(editingRow?.box_type || '').trim() : '';
+    const rest = own && !dashN.has(normKey(own)) && !restAll.some(bt => normKey(bt) === normKey(own)) ? [own, ...restAll] : restAll;
     const label = cons.filter(Boolean).length > 1 ? `Dashboard (${cons.filter(Boolean).length} consignors)` : `Dashboard (${form.consignor || '—'})`;
     const isSel = (bt) => ulBoxSel.some(x => normKey(x) === normKey(bt));
-    const row = (bt, p) => (
-      <label key={p + bt} className={`flex items-center gap-2 px-3 py-1.5 text-xs cursor-pointer hover:bg-slate-900 ${isSel(bt) ? 'bg-slate-900/60' : ''}`}>
-        <input type="checkbox" checked={isSel(bt)} onChange={() => ulBoxToggle(bt)} className="accent-emerald-500" />
-        <span className={isSel(bt) ? 'text-white font-semibold' : 'text-slate-300'}>{bt}</span>
-      </label>
-    );
+    const row = (bt, p) => {
+      const ex = ulExistingFor(form, bt);
+      const isOwn = own && normKey(own) === normKey(bt);
+      return (
+        <label key={p + bt} className={`flex items-center gap-2 px-3 py-1.5 text-xs cursor-pointer hover:bg-slate-900 ${isSel(bt) ? 'bg-slate-900/60' : ''}`}>
+          <input type="checkbox" checked={isSel(bt)} onChange={() => ulBoxToggle(bt, mode)} className="accent-emerald-500" />
+          <span className={isSel(bt) ? 'text-white font-semibold' : 'text-slate-300'}>{bt}</span>
+          {isOwn && <span className="text-[9px] text-sky-400 font-bold">(ഈ row)</span>}
+          {ex && <span className="ml-auto text-[10px] text-amber-400 font-bold whitespace-nowrap">നിലവിൽ ₹{ex.rate}</span>}
+        </label>
+      );
+    };
     return (
       <div className="border border-slate-800 rounded-xl bg-slate-950 max-h-44 overflow-y-auto">
         <div className="sticky top-0 bg-slate-950 px-3 py-1.5 text-[10px] border-b border-slate-800 flex items-center justify-between gap-2">
@@ -364,10 +401,22 @@ export default function DatabaseExplorer() {
       }
       payloadForm = cleanUnloading(editForm);
       const multi = ulMultiTargets(editForm, 'edit');
-      if (multi) {
+      const extraBoxes = ulExtraBoxes(editForm);
+      if (multi || extraBoxes.length) {
         setLoading(true); setError(null); setMessage(null); setFormWarning(null);
         try {
-          const results = await saveUlMulti('edit', editForm, multi);
+          let results;
+          if (multi) {
+            results = await saveUlMulti('edit', editForm, multi);
+          } else {
+            const baseUrl = import.meta.env.PROD ? '' : 'http://localhost:3001';
+            await axios.post(`${baseUrl}/api/explorer/update/${activeTable}`, { id: editingRow.id, ...payloadForm });
+            results = [{ consignor: payloadForm.consignor, action: 'updated' }];
+          }
+          if (extraBoxes.length) {
+            const more = await saveUlExtraBoxes(editForm, multi || [payloadForm.consignor], extraBoxes);
+            results = results.concat(more);
+          }
           setMessage(ulResultText(results));
           setEditingRow(null);
           resetUlMulti();
@@ -617,6 +666,7 @@ export default function DatabaseExplorer() {
   const startEdit = (row) => {
     setFormWarning(null);
     resetUlMulti();
+    if (activeTable === 'unloading_master') setUlBoxSel(row.box_type ? [row.box_type] : []);
     setEditingRow(row);
     // clone all properties except metadata
     const clone = { ...row };
@@ -1307,10 +1357,8 @@ export default function DatabaseExplorer() {
                       </select>
                     </div>
                     <div>
-                      <label className="block text-[10px] uppercase font-bold text-slate-500 tracking-wider mb-1">Box Type</label>
-                      <select value={editForm.box_type || ''} onChange={e => { setFormWarning(null); setEditForm({...editForm, box_type: e.target.value}); }} className="w-full bg-slate-950 text-white border border-slate-800 rounded-xl px-3 py-2 text-xs focus:border-primary outline-none">
-                        {renderBoxTypeOptions(editForm, 'edit')}
-                      </select>
+                      <label className="block text-[10px] uppercase font-bold text-slate-500 tracking-wider mb-1">Box Type <span className="text-primary normal-case">— ഇതേ rate വേണ്ട മറ്റ് box types-ഉം tick ചെയ്യാം</span></label>
+                      {renderBoxTypeMultiPanel(editForm, 'edit')}
                     </div>
                   </div>
                   <div>
