@@ -1354,6 +1354,7 @@ export default function DatabaseExplorer() {
                         <option value="">-- Select --</option>
                         <option value="Item/ Box Type">Item/ Box Type</option>
                         <option value="Weight">Weight</option>
+                        <option value="Ton Slab">Ton Slab (₹ / ടൺ സ്ലാബ് — 1–1000 kg = 1 ടൺ)</option>
                       </select>
                     </div>
                     <div>
@@ -1718,6 +1719,7 @@ export default function DatabaseExplorer() {
                         <option value="">-- Select --</option>
                         <option value="Item/ Box Type">Item/ Box Type</option>
                         <option value="Weight">Weight</option>
+                        <option value="Ton Slab">Ton Slab (₹ / ടൺ സ്ലാബ് — 1–1000 kg = 1 ടൺ)</option>
                       </select>
                     </div>
                     <div>
